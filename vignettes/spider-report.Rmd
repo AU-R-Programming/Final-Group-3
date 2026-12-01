@@ -1,0 +1,19 @@
+---
+title: "SPIDER Final Project Report"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{SPIDER Final Project Report}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>"
+)
+```
+
+```{r setup}
+library(spider)
+```

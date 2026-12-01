@@ -1,0 +1,23 @@
+Package: spider
+Title: Sparse Model Search with the SPIDER Algorithm
+Version: 0.1.0
+Authors@R: c(
+    person("Camden", "Awtrey", email = "cla0052@auburn.edu", role = c("aut", "cre")),
+    person("Sam", "Rademaker", email = "str0018@auburn.edu", role = "aut"))
+Description: Implements the SPIDER model-search algorithm, which builds a
+    collection of sparse linear regression models dimension by dimension
+    for studying the Rashomon effect.
+License: MIT + file LICENSE
+Config/roxygen2/version: 8.1.1
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+Suggests: 
+    ISLR2,
+    knitr,
+    rmarkdown,
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
+VignetteBuilder: knitr
+Imports: 
+    graphics,
+    stats
