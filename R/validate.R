@@ -21,7 +21,7 @@ validate_spider_inputs <- function(y, X, p_max, q, m, family,
   if (!is.function(eval_func)) {
     stop("'eval_func' must be a function.", call. = FALSE)
   }
-  if (!is.numeric(seed) || length(seed) != 1L || !is.finite(seed)) {
+  if (!is.numeric(seed) || length(seed) != 1L || !is.finite(seed) || seed %% 1 != 0) {
     stop("'seed' must be a single finite numeric value.", call. = FALSE)
   }
   if (!is.numeric(quantile_type) || length(quantile_type) != 1L ||
@@ -43,7 +43,7 @@ validate_spider_inputs <- function(y, X, p_max, q, m, family,
   if (nrow(X) == 0L || ncol(X) == 0L) {
     stop("'X' must be a non-empty numeric matrix.", call. = FALSE)
   }
-  if (!is.numeric(y) || length(y) != nrow(X)) {
+  if (!is.numeric(y) || is.matrix(y) || length(y) != nrow(X)) {
     stop("'y' must be a numeric vector with length equal to nrow(X).",
          call. = FALSE)
   }
