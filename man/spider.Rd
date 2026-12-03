@@ -42,10 +42,35 @@ Smaller is better.}
 \code{stats::quantile()}.}
 }
 \value{
-An object of class \code{"spider"}.
+An object of class \code{"spider"}, a list with:
+\itemize{
+\item \code{group}: list of length \code{p_max}; entry d is an integer matrix of
+models with d columns, or \code{NULL} if d was never reached;
+\item \code{criteria}: list of scores lined up with \code{group}, \code{NA} for
+failed fits;
+\item \code{selected_group}: list of the kept row numbers at each dimension;
+\item \code{id_screening}: predictor positions kept at d = 1;
+\item \code{thresholds}: threshold at each completed dimension;
+\item \code{meta}: settings, completed depth, stop reason and failure counts.
+}
 }
 \description{
 Searches for predictor subsets one dimension at a time and returns the
 collection of models it kept at each dimension. See DESIGN.md for the
 full algorithm and policies.
+}
+\details{
+\code{spider()} calls \code{set.seed(seed)} once at the start, so running it
+changes your random number stream for the rest of the session. A fit
+that errors or gives a score that isn't a single finite number is stored
+as \code{NA} and never selected, and one warning is given per run if any fit
+failed.
+}
+\examples{
+set.seed(1)
+X <- matrix(rnorm(100 * 8), 100, 8)
+y <- X[, 1] + X[, 2] + rnorm(100)
+fit <- spider(y, X, p_max = 3, q = 0.5, m = 4)
+fit$meta$stop_reason
+fit$meta$sampled
 }
