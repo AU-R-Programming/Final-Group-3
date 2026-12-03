@@ -22,7 +22,7 @@ At each later dimension d, the steps are:
 4. Remove duplicate rows.
 5. Sort the remaining rows lexicographically, by the first column, then the second, and so on.
 6. If no rows are left, stop with "no eligible children".
-7. If there are more than `m` rows, sample `m` of them without replacement. Otherwise, keep all of them.
+7. If there are more than `m` rows, sample `m` of them without replacement and keep them in lexicographic order. Otherwise, keep all of them.
 8. Fit and score each row. A failed fit gets `NA`.
 9. If every score is `NA`, stop with "all candidates failed".
 10. Compute the threshold as the q-quantile of the finite scores, using `quantile_type`.
@@ -38,10 +38,10 @@ Different parents can grow into the same child. For example, {1, 2} + 3 and {1, 
 
 - `group` is a list of length `p_max`. Entry d is an integer matrix with d columns, and each row is one model stored as its sorted predictor positions.
 - `criteria` is a list that lines up with `group`, with one score for each row. A failed fit is stored as `NA`.
-- `selected_group` is a list of the row numbers in `group[[d]]` that were kept. It's empty for a dimension where every fit failed.
+- `selected_group` is a list of the row numbers in `group[[d]]` that were kept, in increasing order. It's empty for a dimension where every fit failed.
 - `id_screening` is an integer vector of the predictor positions kept at d = 1, which is `group[[1]][selected_group[[1]], 1]`.
 - `thresholds` is a numeric vector with the threshold for each completed dimension, so its length is the completed depth.
-- `meta` records the inputs (`p_max`, `q`, `m`), family, criterion label, quantile type, tolerance, seed and seed rule, completed depth, stop reason, the warnings from the run, the number of failed fits at each dimension, which dimensions sampled, and whether the predictor names were generated.
+- `meta` records the inputs (`p_max`, `q`, `m`), family, criterion label, quantile type, tolerance, seed and seed rule, completed depth, stop reason, the failure warning from the run if there was one, the number of failed fits at each dimension, which dimensions sampled, and whether the predictor names were generated.
 
 For dimensions that were never reached, `group`, `criteria` and `selected_group` are all `NULL`.
 
@@ -65,7 +65,7 @@ To tell them apart, we first check whether the entry is `NULL`. If it isn't, the
 - What's stored: A failed row stays, and its score is stored as `NA`, so `criteria` still lines up with `group`. `NA` rows are never selected and aren't used in the quantile, so `q` applies to the models that actually fit.
 - Reporting: If any fit fails, there is one warning per run, and the number of failed fits at each dimension is saved in `meta`. A separate warning for every failed fit would flood the console.
 - All-fail dimension: If every fit fails at d >= 2, the search stops. That dimension's rows stay with `NA` scores so we can still see what was tried, but it doesn't count as completed and doesn't get a threshold. If every fit fails at d = 1, `spider()` stops with an error, because there's no screening pool to grow from.
-- Family: Only `family = "gaussian"` is supported, and any other value gives an error. Gaussian is the only family the spec requires, so every model is fit with `lm()`.
+- Family: Only `family = "gaussian"` is supported, and any other value gives an error. Gaussian is the only family the spec requires, so every model is fit with `lm()`, with an intercept.
 - Input checks: `q` has to be in (0, 1], `X` has to be a numeric matrix, and `y` has to be numeric with one value for each row of `X`. `quantile_type` has to be a whole number from 1 to 9, `eval_func` has to be a function, and the seed has to be a single finite number. Anything else gives an error that says which input is wrong, so the user knows what to fix.
 - Missing values: `spider()` gives an error if `y` or `X` has any `NA`, `NaN` or `Inf`, and the message says which columns. If `lm()` dropped incomplete rows on its own, different models would be fit on different numbers of rows, and their AICs couldn't be compared.
 - Unnamed columns: We fit every model with the internal names `x1` to `xp` so the formula always works, and keep the user's names for display. This means `eval_func` gets a fit whose coefficients are named `x1` to `xp`, not the user's column names. If the columns have no names, we generate them and note that in `meta`. Duplicate names are allowed because position is the real identity of a predictor, so model keys come from positions, with a separate readable label made from the display names.
