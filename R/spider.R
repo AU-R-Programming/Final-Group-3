@@ -79,14 +79,15 @@ spider <- function(
   p_max <- as.integer(p_max)
   tol <- sqrt(.Machine$double.eps)
 
-  # Display names, generated if X has none
+  # Display names, generated for any column with no name or a blank name
   if(is.null(colnames(X))){
-    predictor_names <- paste0("X", seq_len(p))
-    names_generated <- TRUE
+    predictor_names <- rep(NA_character_, p)
   } else {
     predictor_names <- colnames(X)
-    names_generated <- FALSE
   }
+  blank_names <- is.na(predictor_names) | predictor_names == ""
+  predictor_names[blank_names] <- paste0("X", which(blank_names))
+  names_generated <- any(blank_names)
 
   # Fit with internal names x1 to xp so the formula always works
   model_data <- data.frame(y, X)
