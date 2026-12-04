@@ -13,10 +13,8 @@ make_valid_inputs <- function() {
 }
 
 call_with_override <- function(overrides = list()) {
-  args <- make_valid_inputs()
-  for (nm in names(overrides)) {
-    args[[nm]] <- overrides[[nm]]
-  }
+  args <- make_valid_inputs(); for (nm in names(overrides))
+  args[[nm]] <- overrides[[nm]]
   do.call(validate_spider_inputs, args)
 }
 
@@ -25,6 +23,7 @@ test_that("validate_spider_inputs satisfies key invariants on valid inputs", {
 
   expect_invisible(do.call(validate_spider_inputs, args))
   expect_true(do.call(validate_spider_inputs, args))
+
   expect_silent(do.call(validate_spider_inputs, args))
 
   expect_invisible(validate_spider_inputs(
