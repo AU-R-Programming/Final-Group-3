@@ -105,7 +105,11 @@ When the search stops early, everything up to the stopping point is kept, as des
 
 ## Variant design
 
-TBD
+- Rank-weighted variant: candidate models are weighted by rank rather than raw score alone
+- Arguments/defaults: specify any new parameters and defaults alongside existing spider() controls 
+- Threshold and selectino behavior: state how rank weights interact with q, quantile_type, tolerance, ties, and m sampling
+- Output: note how variant status/parameters are stored in the returned "spider" object 
+- Confirm invariants 1-8 still hold and NA/failed fits are handled the same 
 
 ## Known limitations
 
