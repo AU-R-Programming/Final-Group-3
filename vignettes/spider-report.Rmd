@@ -1,19 +1,623 @@
 ---
-title: "SPIDER Final Project Report"
-output: rmarkdown::html_vignette
+title: "Final Project: SPIDER Model Search"
+author: "Group 3: Camden Awtrey, Sam Rademaker"
+date: "2026-12-04"
+output:
+  rmarkdown::html_document:
+    toc: true
+    number_sections: true
 vignette: >
-  %\VignetteIndexEntry{SPIDER Final Project Report}
+  %\VignetteIndexEntry{SPIDER report}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r, include = FALSE}
-knitr::opts_chunk$set(
-  collapse = TRUE,
-  comment = "#>"
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "##", fig.align = "center")
+library(spider)
+```
+
+**Repository:** <https://github.com/AU-R-Programming/Final-Group-3>
+
+------------------------------------------------------------------------
+
+# Installation
+
+The package can be installed from our GitHub repository with `remotes`.
+
+```{r install, eval = FALSE}
+install.packages("remotes")
+remotes::install_github("AU-R-Programming/Final-Group-3")
+library(spider)
+```
+
+`spider` only uses packages that come with R. This report also uses `ISLR2` for the College data and `knitr` for the tables, so those need to be installed to knit it.
+
+------------------------------------------------------------------------
+
+# Minimal Baseline Example
+
+We simulate a small dataset with eight predictors where only the first two are related to the response. We set `m = 4` so the cap is small enough that SPIDER has to sample at least once.
+
+```{r example}
+set.seed(1)
+X <- matrix(rnorm(100 * 8), 100, 8)
+y <- X[, 1] + X[, 2] + rnorm(100)
+
+fit <- spider(y, X, p_max = 3, q = 0.5, m = 4)
+
+fit$meta$stop_reason
+fit$id_screening
+```
+
+The search reached `p_max`, and predictors 1 and 2 both made the screening pool. The table below shows how many models were evaluated and kept at each dimension, and whether the `m` cap made SPIDER sample.
+
+```{r example-table}
+n_dims <- fit$meta$completed_depth
+
+evaluated <- rep(NA_integer_, n_dims)
+retained <- rep(NA_integer_, n_dims)
+
+for(d in seq_len(n_dims)){
+  evaluated[d] <- nrow(fit$group[[d]])
+  retained[d] <- length(fit$selected_group[[d]])
+}
+
+example_table <- data.frame(dimension = seq_len(n_dims),
+                            evaluated = evaluated,
+                            retained = retained,
+                            threshold = fit$thresholds,
+                            sampled = fit$meta$sampled[seq_len(n_dims)])
+
+knitr::kable(
+  example_table,
+  digits = 2,
+  caption = "Models evaluated and retained at each dimension of the example run"
 )
 ```
 
-```{r setup}
-library(spider)
+<!-- TODO (Sam): print, summary, plot and extract_models() examples. -->
+
+------------------------------------------------------------------------
+
+# How SPIDER Works
+
+SPIDER searches for predictor subsets one model size at a time. At dimension 1, it fits every single-predictor model and keeps the predictors at or below the q-quantile of AIC as the screening pool. At each later dimension, it adds one screened predictor to every kept model, then sorts the new subsets and removes duplicates. If there are more than `m` left, it samples `m` of them, then fits them and keeps the ones at or below that dimension's q-quantile. The search stops when it reaches `p_max`, when there are no new models to grow, or when every fit at a dimension fails.
+
+The full algorithm, the returned object, our policy decisions and the invariants are explained in [DESIGN.md](https://github.com/AU-R-Programming/Final-Group-3/blob/main/DESIGN.md).
+
+------------------------------------------------------------------------
+
+# Simulation Study
+
+## Data-generating mechanism
+
+We use n = 300 observations and p = 18 predictors. There are three latent signals, \(Z_1, Z_2, Z_3 \sim N(0, 1)\), and each one has a block of four predictors,
+
+\[
+X_{kj} = Z_k + 0.3\,\varepsilon_{kj}, \quad j = 1, \dots, 4,
+\]
+
+plus six independent noise predictors. The response is
+
+\[
+y = 2 Z_1 + 1.5 Z_2 + Z_3 + \varepsilon, \quad \varepsilon \sim N(0, 1).
+\]
+
+The columns are named `A1` to `A4`, `B1` to `B4`, `C1` to `C4` and `N1` to `N6` so the blocks show up in every table.
+
+## Interchangeable predictor blocks
+
+The 0.3 noise gives correlations of about 0.92 within each block, so any predictor in a block can stand in for the others. This means many different subsets should fit about equally well, which is the setting where we'd expect a Rashomon effect.
+
+```{r sim-data}
+set.seed(2026)
+n <- 300
+Z <- matrix(rnorm(n * 3), n, 3)
+
+X_sim <- cbind(Z[, 1] + 0.3 * matrix(rnorm(n * 4), n, 4),
+               Z[, 2] + 0.3 * matrix(rnorm(n * 4), n, 4),
+               Z[, 3] + 0.3 * matrix(rnorm(n * 4), n, 4),
+               matrix(rnorm(n * 6), n, 6))
+colnames(X_sim) <- c(paste0("A", 1:4), paste0("B", 1:4),
+                     paste0("C", 1:4), paste0("N", 1:6))
+
+y_sim <- 2 * Z[, 1] + 1.5 * Z[, 2] + Z[, 3] + rnorm(n)
+```
+
+## Settings
+
+We fixed the three settings before running anything. The narrow run has the smallest `q` and the tightest cap, and the broad run has the largest `q` and the loosest cap. Every run uses `spider()`'s default seed of 123 for sampling.
+
+```{r sim-settings}
+sim_settings <- data.frame(run = c("Narrow", "Medium", "Broad"),
+                           q = c(0.25, 0.50, 0.75),
+                           m = c(20, 60, 200),
+                           p_max = c(6, 6, 6))
+
+knitr::kable(sim_settings, caption = "Simulation settings, fixed in advance")
+```
+
+## Results
+
+We run SPIDER once for each setting and time each run with `system.time()`.
+
+```{r sim-runs}
+sim_fits <- vector("list", nrow(sim_settings))
+names(sim_fits) <- sim_settings$run
+sim_time <- rep(NA_real_, nrow(sim_settings))
+
+for(i in seq_len(nrow(sim_settings))){
+  run_time <- system.time(
+    sim_fits[[i]] <- spider(y_sim, X_sim, p_max = sim_settings$p_max[i],
+                            q = sim_settings$q[i], m = sim_settings$m[i])
+  )
+  sim_time[i] <- run_time[["elapsed"]]
+}
+```
+
+To summarize the runs, we need every evaluated model in one place. `collect_models()` goes through each dimension and stores every model's predictor positions, its AIC, and whether it was retained. `mean_jaccard()` gives the average Jaccard distance over every pair of models, where 0 means two models have the same predictors and 1 means they share none.
+
+```{r sim-helpers}
+collect_models <- function(fit) {
+  n_total <- 0L
+  for(d in seq_along(fit$group)){
+    if(!is.null(fit$group[[d]])){
+      n_total <- n_total + nrow(fit$group[[d]])
+    }
+  }
+
+  models <- vector("list", n_total)
+  aic <- rep(NA_real_, n_total)
+  retained <- rep(FALSE, n_total)
+
+  k <- 0L
+  for(d in seq_along(fit$group)){
+    if(is.null(fit$group[[d]])){
+      next
+    }
+    for(r in seq_len(nrow(fit$group[[d]]))){
+      k <- k + 1L
+      models[[k]] <- fit$group[[d]][r, ]
+      aic[k] <- fit$criteria[[d]][r]
+      retained[k] <- r %in% fit$selected_group[[d]]
+    }
+  }
+
+  list(models = models, aic = aic, retained = retained)
+}
+
+mean_jaccard <- function(models) {
+  n_models <- length(models)
+  if(n_models < 2){
+    return(NA_real_)
+  }
+
+  distances <- rep(NA_real_, n_models * (n_models - 1) / 2)
+  k <- 0L
+  for(a in seq_len(n_models - 1)){
+    for(b in (a + 1):n_models){
+      k <- k + 1L
+      shared <- length(intersect(models[[a]], models[[b]]))
+      total <- length(union(models[[a]], models[[b]]))
+      distances[k] <- 1 - shared / total
+    }
+  }
+
+  mean(distances)
+}
+```
+
+The table below compares the three runs.
+
+```{r sim-results}
+sim_models <- vector("list", nrow(sim_settings))
+names(sim_models) <- sim_settings$run
+
+sim_results <- data.frame(run = sim_settings$run,
+                          seconds = sim_time,
+                          evaluated = rep(NA_integer_, nrow(sim_settings)),
+                          retained = rep(NA_integer_, nrow(sim_settings)),
+                          best_aic = rep(NA_real_, nrow(sim_settings)),
+                          stop_reason = rep(NA_character_, nrow(sim_settings)))
+
+for(i in seq_len(nrow(sim_settings))){
+  sim_models[[i]] <- collect_models(sim_fits[[i]])
+  kept <- sim_models[[i]]$retained
+
+  sim_results$evaluated[i] <- length(sim_models[[i]]$aic)
+  sim_results$retained[i] <- sum(kept)
+  sim_results$best_aic[i] <- min(sim_models[[i]]$aic, na.rm = TRUE)
+  sim_results$stop_reason[i] <- sim_fits[[i]]$meta$stop_reason
+}
+
+knitr::kable(
+  sim_results,
+  digits = 2,
+  caption = "Computation, models evaluated and retained, and best AIC for each run"
+)
+```
+
+The narrow run never had more than `m` candidates, so it never sampled. The medium run sampled at dimensions `r paste(which(sim_fits$Medium$meta$sampled), collapse = ", ")`, and the broad run sampled at dimensions `r paste(which(sim_fits$Broad$meta$sampled), collapse = ", ")`.
+
+The tables below show the model-size distribution, the best AIC at each dimension, and the mean Jaccard distance among the retained models at each dimension. We compare Jaccard distances within a dimension because a 1-predictor model and a 5-predictor model always look very different, so mixing sizes would mostly measure how many models of each size were kept. A dash means the run never reached that dimension, or kept only one model there.
+
+```{r sim-by-dimension}
+retained_by_dim <- matrix(NA_integer_, nrow(sim_settings), 6,
+                          dimnames = list(sim_settings$run, paste0("d", 1:6)))
+best_by_dim <- matrix(NA_real_, nrow(sim_settings), 6,
+                      dimnames = list(sim_settings$run, paste0("d", 1:6)))
+jaccard_by_dim <- matrix(NA_real_, nrow(sim_settings), 6,
+                         dimnames = list(sim_settings$run, paste0("d", 1:6)))
+
+for(i in seq_len(nrow(sim_settings))){
+  for(d in seq_len(sim_fits[[i]]$meta$completed_depth)){
+    retained_by_dim[i, d] <- length(sim_fits[[i]]$selected_group[[d]])
+    best_by_dim[i, d] <- min(sim_fits[[i]]$criteria[[d]], na.rm = TRUE)
+
+    kept_rows <- sim_fits[[i]]$group[[d]][sim_fits[[i]]$selected_group[[d]], , drop = FALSE]
+    kept_models <- vector("list", nrow(kept_rows))
+    for(r in seq_len(nrow(kept_rows))){
+      kept_models[[r]] <- kept_rows[r, ]
+    }
+    jaccard_by_dim[i, d] <- mean_jaccard(kept_models)
+  }
+}
+
+options(knitr.kable.NA = "-")
+knitr::kable(retained_by_dim,
+             caption = "Number of retained models at each dimension (model-size distribution)")
+knitr::kable(best_by_dim, digits = 1,
+             caption = "Best AIC at each dimension")
+knitr::kable(jaccard_by_dim, digits = 2,
+             caption = "Mean Jaccard distance among the retained models at each dimension")
+```
+
+## Rashomon subset
+
+We define the Rashomon subset of a run as every model it evaluated with an AIC within 2 of that run's best AIC, which is the usual \(\Delta\text{AIC} \leq 2\) rule of thumb from Burnham and Anderson (2002). This is a filter we apply after the search, across all dimensions at once, so it's separate from the q-quantile retention SPIDER uses inside each dimension.
+
+```{r sim-rashomon}
+rashomon <- vector("list", nrow(sim_settings))
+names(rashomon) <- sim_settings$run
+
+n_rows <- 0L
+for(i in seq_len(nrow(sim_settings))){
+  delta_aic <- sim_models[[i]]$aic - min(sim_models[[i]]$aic, na.rm = TRUE)
+  rashomon[[i]] <- which(!is.na(delta_aic) & delta_aic <= 2)
+  n_rows <- n_rows + length(rashomon[[i]])
+}
+
+rashomon_table <- data.frame(run = rep(NA_character_, n_rows),
+                             predictors = rep(NA_character_, n_rows),
+                             size = rep(NA_integer_, n_rows),
+                             aic = rep(NA_real_, n_rows),
+                             delta_aic = rep(NA_real_, n_rows))
+
+k <- 0L
+for(i in seq_len(nrow(sim_settings))){
+  best <- min(sim_models[[i]]$aic, na.rm = TRUE)
+  for(j in rashomon[[i]]){
+    k <- k + 1L
+    rashomon_table$run[k] <- sim_settings$run[i]
+    rashomon_table$predictors[k] <- paste(colnames(X_sim)[sim_models[[i]]$models[[j]]],
+                                          collapse = ", ")
+    rashomon_table$size[k] <- length(sim_models[[i]]$models[[j]])
+    rashomon_table$aic[k] <- sim_models[[i]]$aic[j]
+    rashomon_table$delta_aic[k] <- sim_models[[i]]$aic[j] - best
+  }
+}
+
+rashomon_table <- rashomon_table[order(match(rashomon_table$run, sim_settings$run),
+                                      rashomon_table$delta_aic), ]
+rownames(rashomon_table) <- NULL
+
+knitr::kable(rashomon_table, digits = 2,
+             caption = "Rashomon subset of each run (Delta AIC <= 2 from that run's best model)")
+```
+
+## Block recovery
+
+A model recovers a block if it has at least one predictor from that block. We don't check whether SPIDER found one exact subset, since any predictor in a block can stand in for the others. For each run, we report the share of Rashomon models that recover all three blocks, the share that include any noise predictor, and the mean Jaccard distance between the Rashomon models.
+
+```{r sim-recovery}
+blocks <- list(A = 1:4, B = 5:8, C = 9:12)
+noise <- 13:18
+
+recovery <- data.frame(run = sim_settings$run,
+                       rashomon_models = rep(NA_integer_, nrow(sim_settings)),
+                       all_three_blocks = rep(NA_real_, nrow(sim_settings)),
+                       any_noise = rep(NA_real_, nrow(sim_settings)),
+                       mean_jaccard = rep(NA_real_, nrow(sim_settings)))
+
+for(i in seq_len(nrow(sim_settings))){
+  rashomon_models <- sim_models[[i]]$models[rashomon[[i]]]
+  has_all_blocks <- rep(FALSE, length(rashomon_models))
+  has_noise <- rep(FALSE, length(rashomon_models))
+
+  for(j in seq_along(rashomon_models)){
+    has_block <- rep(FALSE, length(blocks))
+    for(b in seq_along(blocks)){
+      has_block[b] <- any(rashomon_models[[j]] %in% blocks[[b]])
+    }
+    has_all_blocks[j] <- all(has_block)
+    has_noise[j] <- any(rashomon_models[[j]] %in% noise)
+  }
+
+  recovery$rashomon_models[i] <- length(rashomon_models)
+  recovery$all_three_blocks[i] <- mean(has_all_blocks)
+  recovery$any_noise[i] <- mean(has_noise)
+  recovery$mean_jaccard[i] <- mean_jaccard(rashomon_models)
+}
+
+medium_rashomon <- sim_models$Medium$models[rashomon$Medium]
+medium_core <- colnames(X_sim)[Reduce(intersect, medium_rashomon)]
+
+knitr::kable(recovery, digits = 2,
+             caption = "Block recovery and diversity of each run's Rashomon subset")
+
+# Put NA back to the default for the rest of the report
+options(knitr.kable.NA = NULL)
+```
+
+## Checking what the broad run missed
+
+The broad run's Rashomon subset only has one model, so we checked whether that's because there were no other near-equal models or because SPIDER didn't score them. Since the broad run's screening pool only has `r length(sim_fits$Broad$id_screening)` predictors, we can fit every 6-predictor subset of it directly and compare. This only uses the simulated data, and we didn't use it to change any settings.
+
+```{r sim-check}
+broad <- sim_fits$Broad
+all_six <- combn(broad$id_screening, 6)
+
+six_aic <- rep(NA_real_, ncol(all_six))
+for(j in seq_len(ncol(all_six))){
+  six_aic[j] <- AIC(lm(y_sim ~ X_sim[, all_six[, j]]))
+}
+
+broad_best <- min(broad$criteria[[6]])
+
+# A subset was a candidate if dropping one predictor gives a model kept at d = 5
+kept_five <- broad$group[[5]][broad$selected_group[[5]], , drop = FALSE]
+kept_five_keys <- apply(kept_five, 1, paste, collapse = "-")
+evaluated_keys <- apply(broad$group[[6]], 1, paste, collapse = "-")
+
+# Every distinct child of the kept d = 5 models, before the m cap
+n_children <- nrow(kept_five) * (length(broad$id_screening) - 5)
+child_keys <- rep(NA_character_, n_children)
+k <- 0L
+for(r in seq_len(nrow(kept_five))){
+  addable <- setdiff(broad$id_screening, kept_five[r, ])
+  for(a in addable){
+    k <- k + 1L
+    child_keys[k] <- paste(sort(c(kept_five[r, ], a)), collapse = "-")
+  }
+}
+n_candidates_six <- length(unique(child_keys))
+
+close <- which(six_aic <= broad_best + 2)
+close <- close[order(six_aic[close])]
+
+check_table <- data.frame(predictors = rep(NA_character_, length(close)),
+                          aic = six_aic[close],
+                          vs_broad_best = six_aic[close] - broad_best,
+                          candidate = rep(FALSE, length(close)),
+                          evaluated = rep(FALSE, length(close)))
+
+for(k in seq_along(close)){
+  cols <- all_six[, close[k]]
+  check_table$predictors[k] <- paste(colnames(X_sim)[cols], collapse = ", ")
+
+  for(drop in seq_along(cols)){
+    if(paste(cols[-drop], collapse = "-") %in% kept_five_keys){
+      check_table$candidate[k] <- TRUE
+    }
+  }
+  check_table$evaluated[k] <- paste(cols, collapse = "-") %in% evaluated_keys
+}
+
+# Compare with the tolerance so rounding can't count the broad run's best as better
+n_better <- sum(check_table$vs_broad_best < -broad$meta$tol)
+n_cap <- sum(check_table$candidate & !check_table$evaluated)
+n_never <- sum(!check_table$candidate)
+
+# Were the overall best model's size-5 parents scored at dimension 5?
+overall_cols <- all_six[, close[1]]
+evaluated_five_keys <- apply(broad$group[[5]], 1, paste, collapse = "-")
+parent_aic <- rep(NA_real_, length(overall_cols))
+parent_evaluated <- rep(FALSE, length(overall_cols))
+
+for(drop in seq_along(overall_cols)){
+  parent <- overall_cols[-drop]
+  parent_aic[drop] <- AIC(lm(y_sim ~ X_sim[, parent]))
+  parent_evaluated[drop] <- paste(parent, collapse = "-") %in% evaluated_five_keys
+}
+
+knitr::kable(check_table, digits = 2,
+             caption = "Every 6-predictor subset of the broad pool within 2 AIC of the broad run's best model")
+```
+
+Out of `r ncol(all_six)` possible 6-predictor subsets of the pool, `r nrow(check_table) - 1` models other than the broad run's best are within 2 AIC of it, and `r n_better` of them are actually better. SPIDER `r if(sum(check_table$evaluated) == 1) "didn't evaluate any of them" else paste("only evaluated", sum(check_table$evaluated) - 1, "of them")`. Of the ones it missed, `r n_cap` were candidates at dimension 6 that the `m` cap left out, since there were `r n_candidates_six` candidates and SPIDER could only score `r sim_settings$m[3]` of them. The other `r n_never` were never candidates at all, because none of the size-5 models they grow from were kept at dimension 5.
+
+The best of all of them, `r check_table$predictors[1]`, has an AIC of `r round(check_table$aic[1], 1)`, which beats the broad run's best by `r round(-check_table$vs_broad_best[1], 1)`. It was `r if(check_table$candidate[1]) "a candidate that the m cap left out" else "never a candidate"`. Looking at its `r length(overall_cols)` size-5 parents, SPIDER scored `r sum(parent_evaluated)` of them at dimension 5, even though `r if(all(parent_aic <= broad$thresholds[5])) "all of them have" else "some of them have"` an AIC below the dimension 5 threshold of `r round(broad$thresholds[5], 1)`. `r if(sum(parent_evaluated) == 0 && all(parent_aic <= broad$thresholds[5])) "So they would have been kept if they'd been scored, and the miss came from the m cap sampling at dimension 5, not from q." else ""`
+
+## Interpretation
+
+The narrow run evaluated the fewest models (`r sim_results$evaluated[1]`) and was the fastest, but its screening pool only had `r length(sim_fits$Narrow$id_screening)` predictors: `r paste(colnames(X_sim)[sim_fits$Narrow$id_screening], collapse = ", ")`. None of them come from block C, so no model in that run could ever recover all three blocks, and its best AIC (`r round(sim_results$best_aic[1], 1)`) is much worse than the other two runs. It also stopped early with "`r sim_fits$Narrow$meta$stop_reason`", because once a model has every predictor in the pool there's nothing left to add. This shows how a small `q` limits how much of the model space SPIDER can ever reach, no matter what `p_max` is.
+
+The medium and broad runs both found all three blocks, and none of their Rashomon models include a noise predictor. The broad run evaluated `r sim_results$evaluated[3]` models compared to `r sim_results$evaluated[2]` for the medium run, took longer, and found a better best model (AIC `r round(sim_results$best_aic[3], 1)` vs `r round(sim_results$best_aic[2], 1)`). Its retained models were also more varied than the medium run's at every dimension after the first, since a larger `q` keeps more predictors in play.
+
+The medium run's Rashomon subset has `r recovery$rashomon_models[2]` models, but they aren't very different from each other. All of them contain `r paste(medium_core, collapse = ", ")`, and they only differ by which extra block member, if any, they add to that core, so their mean Jaccard distance is only `r round(recovery$mean_jaccard[2], 2)`. This is what the blocks were built to show, since block members can stand in for each other, but it's a weak Rashomon effect. These are small variations on one core model, not different explanations of the data. None of them are within 2 AIC of the broad run's best model either, since the medium run's best is `r round(sim_results$best_aic[2] - sim_results$best_aic[3], 1)` AIC worse. The broad run's Rashomon subset only has `r recovery$rashomon_models[3]` model, but the check above shows that isn't because near-equal models don't exist. SPIDER just never scored most of them, either because the `m` cap left them out or because the models they grow from weren't kept at an earlier dimension. This is a concrete example of SPIDER being a search heuristic: it found a good model, but not every near-optimal one, and the size of a Rashomon subset depends on what the search happened to evaluate.
+
+The best AIC kept dropping all the way to dimension 6 in the medium and broad runs. Each block predictor is a noisy copy of its signal, so adding another copy from the same block keeps improving the fit. This means the Rashomon models all sit at or near `p_max`, and a larger `p_max` would likely have found models with even lower AIC. We kept `p_max = 6` because the settings were fixed in advance.
+
+------------------------------------------------------------------------
+
+# Real-Data Analysis: College
+
+<!-- TODO (Sam): fill in each subsection, plus the three required figures. -->
+
+## Train/test split
+
+## Design matrix
+
+## Settings
+
+## By dimension
+
+## Rashomon subset
+
+## Test RMSE
+
+## Composition
+
+## Interpretation
+
+------------------------------------------------------------------------
+
+# Variant Comparison
+
+<!-- TODO (Sam): rule, arguments, return info, tests, equal-budget comparison. -->
+
+------------------------------------------------------------------------
+
+# Evaluated, Retained, Rashomon, Tested and Stable Models
+
+<!-- TODO: definitions with College counts; say if stability wasn't assessed. -->
+
+------------------------------------------------------------------------
+
+# Bug Report
+
+We found this bug while reviewing the first version of the input checks, before we built the main loop on top of them.
+
+**Failing example.** Any `X` with a missing value. The same commit also had an extra `}` that closed `spider()` early, so the checks weren't inside the function yet and we couldn't run it as a whole. Running the original loop on its own shows the problem:
+
+```{r bug-example}
+X_bad <- X
+X_bad[3, 2] <- NA
+
+bad_x_cols <- integer(0)
+for (j in seq_len(ncol(X_bad))) {
+  if (any(!is.finite(X_bad[, j]))) {
+    basd_x_cols <- c(bad_x_cols, j)
+  }
+}
+
+bad_x_cols
+```
+
+**Wrong behavior.** `bad_x_cols` is still empty even though column 2 has an `NA`, so `length(bad_x_cols) > 0L` is `FALSE` and the error never fires. Once the extra `}` was fixed, `spider()` would have run the search on data with missing values, which goes against our missing-values policy.
+
+**Cause.** The line inside the loop assigns to `basd_x_cols` instead of `bad_x_cols`. R doesn't warn about this, because assigning to a misspelled name just creates a new object, so `bad_x_cols` never grows.
+
+<!-- TODO: name the test once it's in test-inputs.R. -->
+
+**Test.** An `NA` in `X` should give an error that names the column. Running the same case here shows the error now fires:
+
+```{r bug-test}
+tryCatch(spider(y, X_bad, p_max = 2, q = 0.5), error = conditionMessage)
+```
+
+**Fix.** We fixed the name and preallocated `bad_x_cols` as a logical vector instead of growing it with `c()` (commit `0c8b1b8`).
+
+------------------------------------------------------------------------
+
+# Testing and Checks
+
+<!-- TODO (Camden): list the final test files, test counts and check() result. -->
+
+The tests are in `tests/testthat/`.
+
+------------------------------------------------------------------------
+
+# Limitations
+
+- **Rank-deficient fits.** If one column is an exact copy of another, `lm()` drops the copy in any model that has both. That model's AIC is then the same as the smaller model's, with no penalty for the extra predictor, so a model that's really one size smaller can be kept. SPIDER doesn't flag these models.
+- **`set.seed()` changes the user's random state.** Because `spider()` calls `set.seed()`, running it changes the user's random number stream for the rest of their session.
+- **Screening can be crowded out by stand-ins.** The screening pool is picked from single-predictor AIC, so interchangeable predictors for the strongest signal can fill it. In the narrow simulation run, four block-A predictors and B3 made the pool, and block C was pushed out completely.
+- **The search can miss near-optimal models.** In the broad simulation run, SPIDER missed five 6-predictor models within 2 AIC of its best, three of them better. Two were left out by the `m` cap at dimension 6, and three were never candidates because their parents weren't kept. For the best of them, that was also the `m` cap, which skipped all of its parents at dimension 5.
+- **SPIDER is a heuristic.** It doesn't promise to find every near-optimal model, and its results depend on `q`, `m`, `p_max`, the criterion and the seed. A low AIC also doesn't mean a model will predict well on new data.
+
+------------------------------------------------------------------------
+
+# Answers to the Spec's Questions
+
+Why is a model stored as a sorted predictor set rather than as an ordered path?
+
+**Answer:** A fitted model only depends on which predictors are in it, not the order they were added, so {2, 5, 7} and {7, 2, 5} are the same model. Storing every model as a sorted set means the same subset always gives the same row, which is what lets us find and remove duplicates.
+
+Why must deduplication occur before sampling m candidates?
+
+**Answer:** Different parents can grow into the same child. For example, {1, 2} + 3 and {1, 3} + 2 both give {1, 2, 3}. If we sampled first, copies of the same model would take up some of the `m` slots, so fewer than `m` distinct models would get scored. A child that can be reached from more parents would also be more likely to get sampled.
+
+What is the difference between the screening pool and the retained models at dimension d?
+
+**Answer:** The screening pool is a set of predictors, picked once at dimension 1, and only those predictors can ever be added to a model. The retained models at dimension d are whole subsets, picked by their scores at that dimension. A screened predictor can still be added to a parent that didn't use it, but a predictor outside the pool never is.
+
+Why can ties cause more than a fraction q of models to be retained?
+
+**Answer:** Every model at or below the threshold is kept, so if several models tie at the threshold score, all of them are kept even if that's more than a fraction q. With type 1 quantiles, rounding up adds to this too, since the threshold is the ceiling(q·N)-th smallest score.
+
+How do q, m, and p_max affect computation and coverage of the model space?
+
+**Answer:** A larger `q` keeps more predictors in the screening pool and more models at each dimension, so the search covers more of the model space but has to fit more models. `m` caps how many models get fit at each dimension after the first, so with a cap the total number of models evaluated is at most \(p + (p_{max} - 1)\,m\), and about a fraction `q` of the models fit at each dimension are kept as parents for the next one. A larger `p_max` lets the search go deeper, but it can never go past the size of the screening pool.
+
+Why does a low AIC not by itself demonstrate good test-set prediction?
+
+**Answer:** AIC is computed on the same data used to fit and pick the model, so it's only an estimate of how well the model would predict new data. After searching through many models, the lowest AIC is likely to be a little optimistic, so prediction has to be checked on data that wasn't used for selection.
+
+Why does a collection of different low-loss models provide evidence of a Rashomon effect?
+
+**Answer:** If several models with different predictors all fit about equally well, the data don't point to one explanation over the others. That set of near-equal models is what the Rashomon effect describes. It doesn't show the set would stay the same on a different sample, though, which would need resampling like in HW3.
+
+How would selection leakage arise if SPIDER were run before constructing out-of-fold stacking features?
+
+**Answer:** If SPIDER picked the models using all the data, it would have already seen each fold's held-out rows. The out-of-fold predictions would then come from models that were picked partly because they fit those rows well, so they'd look better than they really are. To avoid this, SPIDER has to be run inside each fold, on the training rows only.
+
+------------------------------------------------------------------------
+
+# Division of Labor
+
+<!-- TODO: add the rest of each person's work. -->
+
+- **Camden Awtrey:** repository and package setup, DESIGN.md, the main loop (`spider.R`, `fit.R`, `candidates.R` and `retain.R`), fixing and moving the input checks, the simulation study, and the general report sections.
+- **Sam Rademaker:** the first version of the input checks and a later change to them, the input, invariant and reproducibility tests, and the start of the College setup.
+
+------------------------------------------------------------------------
+
+# Sources and AI Use
+
+**Sources:**
+
+- R Core Team (2025). *R: A Language and Environment for Statistical Computing*. R Foundation for Statistical Computing, Vienna, Austria.
+- James, G., Witten, D., Hastie, T., and Tibshirani, R. (2022). *ISLR2: Introduction to Statistical Learning, Second Edition*. R package. Source of the College data.
+- Burnham, K. P., and Anderson, D. R. (2002). *Model Selection and Multimodel Inference*, 2nd edition. Springer. Source of the \(\Delta\text{AIC} \leq 2\) rule of thumb.
+- SPIDER Algorithm Specification and the Final Project assignment description, STAT 5210: R Programming for Data Science.
+- STAT 5210 lecture notes and R scripts, including the package development lectures from November 12 and 17.
+
+**Repository:** <https://github.com/AU-R-Programming/Final-Group-3>
+
+**AI use:**
+
+<!-- TODO (Camden): add the share links. -->
+
+------------------------------------------------------------------------
+
+# Reproducibility
+
+The seeds used in this report are:
+
+```{r seed-table}
+seed_table <- data.frame(use = c("Minimal example data",
+                                 "spider() sampling (default)",
+                                 "Simulation data",
+                                 "College train/test split"),
+                         seed = c(1, 123, 2026, 2026))
+
+knitr::kable(seed_table, caption = "Seeds used in this report")
+```
+
+The R session used to knit this report:
+
+```{r session-info}
+sessionInfo()
 ```
