@@ -66,11 +66,11 @@ To tell them apart, we first check whether the entry is `NULL`. If it isn't, the
 - Reporting: If any fit fails, there is one warning per run, and the number of failed fits at each dimension is saved in `meta`. A separate warning for every failed fit would flood the console.
 - All-fail dimension: If every fit fails at d >= 2, the search stops. That dimension's rows stay with `NA` scores so we can still see what was tried, but it doesn't count as completed and doesn't get a threshold. If every fit fails at d = 1, `spider()` stops with an error, because there's no screening pool to grow from.
 - Family: Only `family = "gaussian"` is supported, and any other value gives an error. Gaussian is the only family the spec requires, so every model is fit with `lm()`, with an intercept.
-- Input checks: `q` has to be in (0, 1], `X` has to be a numeric matrix, and `y` has to be numeric with one value for each row of `X`. `quantile_type` has to be a whole number from 1 to 9, `eval_func` has to be a function, and the seed has to be a single finite number. Anything else gives an error that says which input is wrong, so the user knows what to fix.
+- Input checks: `q` has to be in (0, 1], `X` has to be a numeric matrix, and `y` has to be numeric with one value for each row of `X`. `quantile_type` has to be a whole number from 1 to 9, `eval_func` has to be a function, and the seed has to be a single finite whole number. Anything else gives an error that says which input is wrong, so the user knows what to fix.
 - Missing values: `spider()` gives an error if `y` or `X` has any `NA`, `NaN` or `Inf`, and the message says which columns. If `lm()` dropped incomplete rows on its own, different models would be fit on different numbers of rows, and their AICs couldn't be compared.
 - Unnamed columns: We fit every model with the internal names `x1` to `xp` so the formula always works, and keep the user's names for display. This means `eval_func` gets a fit whose coefficients are named `x1` to `xp`, not the user's column names. If the columns have no names, we generate them and note that in `meta`. A column with a blank or `NA` name gets a generated name too, like `X2` for the second column, and the user's other names are kept. Duplicate names are allowed because position is the real identity of a predictor, so model keys come from positions, with a separate readable label made from the display names.
 - `m = NULL`: `NULL` means there is no cap. Otherwise, `m` has to be a positive whole number, so `5.0` is accepted but `2.5` gives an error. `Inf` also gives an error, since `NULL` already means no cap.
-- Seed: We set the seed once at the start of `spider()`, like the `mc_int()` example from lecture. The seed has to be a number, so `seed = NULL` gives an error. Candidates are sorted lexicographically before sampling, so the same seed picks the same subsets. Sampling only happens when N_d > `m`, so if no dimension samples, the seed has no effect.
+- Seed: We set the seed once at the start of `spider()`, like the `mc_int()` example from lecture. The seed has to be a whole number, so `seed = NULL` or `1.5` gives an error. Candidates are sorted lexicographically before sampling, so the same seed picks the same subsets. Sampling only happens when N_d > `m`, so if no dimension samples, the seed has no effect.
 
 ## Invariants
 
@@ -105,11 +105,13 @@ When the search stops early, everything up to the stopping point is kept, as des
 
 ## Variant design
 
-- Rank-weighted variant: candidate models are weighted by rank rather than raw score alone
-- Arguments/defaults: specify any new parameters and defaults alongside existing spider() controls 
-- Threshold and selectino behavior: state how rank weights interact with q, quantile_type, tolerance, ties, and m sampling
-- Output: note how variant status/parameters are stored in the returned "spider" object 
-- Confirm invariants 1-8 still hold and NA/failed fits are handled the same 
+Our variant is rank-weighted SPIDER, in `spider_rank_weighted()`. It only changes how candidates are sampled when a dimension has more than `m` of them. Everything else runs through the same code as `spider()`, so the baseline is still available and unchanged.
+
+- Rule: The baseline samples `m` candidates with equal probability. The variant samples them with weights proportional to 1 / rank^`gamma`. Candidates haven't been fit yet when they're sampled, so each one gets the rank of its best kept parent at the previous dimension, where rank 1 is the kept parent with the lowest score. Ties between parents share the lowest rank.
+- Arguments: `spider_rank_weighted()` takes the same arguments as `spider()`, plus `gamma`, which defaults to 1 and has to be a single finite number of 0 or more. With `gamma = 0` every candidate gets the same weight, and a larger `gamma` puts more of the sampling on children of the best parents.
+- Thresholds and selection: The weights only decide which candidates get scored. Screening, the q-quantile threshold, `quantile_type`, the tolerance and how ties are kept all work the same as in `spider()`, and `thresholds` still holds criterion values. If a dimension has `m` or fewer candidates, nothing is sampled, so the variant finds exactly the same models as the baseline.
+- Output: The variant returns a `"spider"` object with the same six parts, plus `model_weights`, a list lined up with `group` that has the sampling weight of each stored row (`NA` at d = 1). `meta$variant` is `"rank_weighted"` and `meta$gamma` records the `gamma` used.
+- Invariants and failures: Invariants 1 to 8 still hold, and failed fits are stored as `NA` and never selected, the same as in the baseline. `test-variant-rank-weighted.R` checks this, along with the weights and the fact that `spider()` itself didn't change.
 
 ## Known limitations
 

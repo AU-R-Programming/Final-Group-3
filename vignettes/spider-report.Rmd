@@ -50,33 +50,24 @@ fit$meta$stop_reason
 fit$id_screening
 ```
 
-The search reached `p_max`, and predictors 1 and 2 both made the screening pool. The table below shows how many models were evaluated and kept at each dimension, and whether the `m` cap made SPIDER sample.
+The search reached `p_max`, and predictors 1 and 2 both made the screening pool. `print()` gives a short overview of the run, and `summary()` shows how many models were evaluated, failed and kept at each dimension, along with each threshold and best score.
 
-```{r example-table}
-n_dims <- fit$meta$completed_depth
-
-evaluated <- rep(NA_integer_, n_dims)
-retained <- rep(NA_integer_, n_dims)
-
-for(d in seq_len(n_dims)){
-  evaluated[d] <- nrow(fit$group[[d]])
-  retained[d] <- length(fit$selected_group[[d]])
-}
-
-example_table <- data.frame(dimension = seq_len(n_dims),
-                            evaluated = evaluated,
-                            retained = retained,
-                            threshold = fit$thresholds,
-                            sampled = fit$meta$sampled[seq_len(n_dims)])
-
-knitr::kable(
-  example_table,
-  digits = 2,
-  caption = "Models evaluated and retained at each dimension of the example run"
-)
+```{r example-methods}
+fit
+summary(fit)
 ```
 
-<!-- TODO (Sam): print, summary, plot and extract_models() examples. -->
+`extract_models()` returns one row per evaluated model, with its predictors, its score, whether it was kept, and a key that's the same for the same subset no matter how it was grown.
+
+```{r example-extract}
+head(extract_models(fit))
+```
+
+`plot()` shows every model's AIC by dimension, with the kept models filled in and each dimension's threshold as a dashed line.
+
+```{r example-plot, fig.cap = "AIC of every evaluated model in the example run, by dimension. Filled points were kept, and the dashed lines are the thresholds.", fig.alt = "Scatterplot of AIC by model dimension for the example run."}
+plot(fit)
+```
 
 ------------------------------------------------------------------------
 
@@ -453,35 +444,316 @@ The best AIC kept dropping all the way to dimension 6 in the medium and broad ru
 
 # Real-Data Analysis: College
 
-<!-- TODO (Sam): fill in each subsection, plus the three required figures. -->
-
 ## Train/test split
+
+We use the `College` data from `ISLR2` with `Outstate` as the response. We split the 777 colleges 70/30 into training and test sets with a fixed seed, and SPIDER only ever sees the training rows.
 
 ## Design matrix
 
+`Private` is the only factor, so we code it as 1 for private schools and 0 for public ones. The other 16 predictors are already numeric. `College` has no missing values, so nothing had to be dropped or filled in, which also means it passes `spider()`'s missing-value check.
+
+```{r college-data}
+library(ISLR2)
+
+college <- College
+y_college <- college$Outstate
+college$Outstate <- NULL
+college$Private <- ifelse(college$Private == "Yes", 1, 0)
+X_college <- as.matrix(college)
+
+anyNA(College)
+
+set.seed(2026)
+train_rows <- sample(nrow(X_college), size = floor(0.7 * nrow(X_college)))
+
+X_train <- X_college[train_rows, ]
+y_train <- y_college[train_rows]
+X_test <- X_college[-train_rows, ]
+y_test <- y_college[-train_rows]
+```
+
 ## Settings
+
+We use `q = 0.5`, `m = 100` and `p_max = 10`, picked from the simulation before looking at any College results. The medium setting found all three signal blocks without noise predictors, and `p_max = 6` limited the simulation, so we allow deeper models here since College has `r ncol(X_train)` predictors.
+
+```{r college-run}
+college_fit <- spider(y_train, X_train, p_max = 10, q = 0.5, m = 100)
+college_fit
+```
 
 ## By dimension
 
+The search stopped with "`r college_fit$meta$stop_reason`" after dimension `r college_fit$meta$completed_depth`, because the screening pool only has `r length(college_fit$id_screening)` predictors. The table shows how many models were evaluated and kept at each dimension.
+
+```{r college-by-dimension}
+college_summary <- summary(college_fit)$table
+college_summary <- college_summary[college_summary$status != "unreached", ]
+
+knitr::kable(college_summary, digits = 1,
+             caption = "Models evaluated and retained at each dimension of the College run")
+```
+
+```{r college-plot, fig.cap = "AIC of every evaluated College model by dimension. Filled points were kept, and the dashed lines are the thresholds.", fig.alt = "Scatterplot of AIC by model dimension for the College run."}
+plot(college_fit)
+```
+
+AIC drops quickly over the first few dimensions and then levels off, so the larger models fit about as well as each other.
+
 ## Rashomon subset
+
+As in the simulation, the Rashomon subset is every evaluated model within 2 AIC of the best one.
+
+```{r college-rashomon}
+college_models <- extract_models(college_fit)
+college_best <- min(college_models$score, na.rm = TRUE)
+college_rashomon <- college_models[!is.na(college_models$score) &
+                                     college_models$score - college_best <= 2, ]
+college_rashomon$delta_aic <- college_rashomon$score - college_best
+college_rashomon <- college_rashomon[order(college_rashomon$delta_aic), ]
+rownames(college_rashomon) <- NULL
+
+knitr::kable(college_rashomon[, c("dimension", "predictor_names", "score", "delta_aic")],
+             digits = 2,
+             caption = "College Rashomon subset (Delta AIC <= 2 from the best model)")
+```
 
 ## Test RMSE
 
+We refit each Rashomon model on the full training set and predict the test set, which wasn't used for any selection.
+
+```{r college-rmse}
+train_df <- data.frame(Outstate = y_train, X_train)
+test_df <- data.frame(X_test)
+
+test_rmse <- rep(NA_real_, nrow(college_rashomon))
+for(i in seq_len(nrow(college_rashomon))){
+  cols <- as.integer(strsplit(college_rashomon$key[i], "-")[[1]])
+  model_formula <- reformulate(colnames(X_train)[cols], response = "Outstate")
+  refit <- lm(model_formula, data = train_df)
+  test_rmse[i] <- sqrt(mean((y_test - predict(refit, newdata = test_df))^2))
+}
+college_rashomon$test_rmse <- test_rmse
+
+knitr::kable(college_rashomon[, c("predictor_names", "delta_aic", "test_rmse")],
+             digits = 2,
+             caption = "Test RMSE of each Rashomon model, refit on the full training set")
+```
+
+```{r college-rmse-plot, fig.cap = "Test RMSE of each College Rashomon model, ordered by training AIC.", fig.alt = "Dot chart of test RMSE for each Rashomon model."}
+par(mar = c(5, 4, 4, 2))
+dotchart(college_rashomon$test_rmse,
+         labels = paste("Model", seq_len(nrow(college_rashomon))),
+         xlab = "Test RMSE", main = "Test RMSE by Rashomon Model")
+```
+
 ## Composition
 
+The table counts how many Rashomon models include each predictor, and the figure shows the same shares.
+
+```{r college-frequency}
+rashomon_sets <- vector("list", nrow(college_rashomon))
+for(i in seq_len(nrow(college_rashomon))){
+  rashomon_sets[[i]] <- as.integer(strsplit(college_rashomon$key[i], "-")[[1]])
+}
+
+inclusion <- rep(0L, ncol(X_train))
+names(inclusion) <- colnames(X_train)
+for(i in seq_along(rashomon_sets)){
+  inclusion[rashomon_sets[[i]]] <- inclusion[rashomon_sets[[i]]] + 1L
+}
+inclusion <- sort(inclusion[inclusion > 0], decreasing = TRUE)
+
+knitr::kable(data.frame(predictor = names(inclusion), models = as.integer(inclusion),
+                        share = as.numeric(inclusion) / length(rashomon_sets)),
+             digits = 2, caption = "How many Rashomon models include each predictor")
+```
+
+```{r college-frequency-plot, fig.cap = "Share of College Rashomon models that include each predictor.", fig.alt = "Bar chart of predictor inclusion shares in the Rashomon subset."}
+par(mar = c(5, 9, 4, 2))
+barplot(rev(inclusion / length(rashomon_sets)), horiz = TRUE, las = 1,
+        xlab = "Share of Rashomon models", main = "Predictor Inclusion")
+```
+
+The mean Jaccard distance between the Rashomon models is `r round(mean_jaccard(rashomon_sets), 2)`.
+
 ## Interpretation
+
+The College Rashomon subset has `r nrow(college_rashomon)` models within 2 AIC of each other, and their test RMSEs range from `r round(min(test_rmse))` to `r round(max(test_rmse))`, so they also predict new colleges about equally well. All of them share the same core of `r paste(names(inclusion)[inclusion == length(rashomon_sets)], collapse = ", ")`, and they only differ by adding `Top10perc`, `Top25perc` or `S.F.Ratio`. This matches what we saw in HW3, where swapping `Top10perc` for `Top25perc` barely changed AIC.
+
+This is evidence of a Rashomon effect, but a weak one, like the medium simulation run. The models are small variations on one core rather than different explanations, and the mean Jaccard distance of `r round(mean_jaccard(rashomon_sets), 2)` shows how much they overlap. It also only describes this one training sample. We didn't repeat the search on resampled data, so we can't say how stable this set would be, and SPIDER may have missed other near-optimal models, as we saw in the simulation.
 
 ------------------------------------------------------------------------
 
 # Variant Comparison
 
-<!-- TODO (Sam): rule, arguments, return info, tests, equal-budget comparison. -->
+## Rule and arguments
+
+Our variant is rank-weighted SPIDER, in `spider_rank_weighted()`. It only changes what happens when a dimension has more than `m` candidates. The baseline samples `m` of them with equal probability, while the variant samples with weights
+
+\[
+w_i \propto \frac{1}{\operatorname{rank}_i^{\,\gamma}}.
+\]
+
+The candidates haven't been fit yet when they're sampled, so they don't have a criterion value to rank. Instead, each candidate gets the rank of its best kept parent at the previous dimension, where rank 1 is the kept parent with the lowest AIC. A child of the best parent always has the highest weight.
+
+`spider_rank_weighted()` takes the same arguments as `spider()`, plus `gamma`, which has to be a single number of 0 or more. With `gamma = 0` every candidate gets the same weight, and a larger `gamma` puts more of the sampling on children of the best-ranked parents. Screening, growing, removing duplicates, scoring and the q-quantile retention all run through the same code as `spider()`, so the baseline is still available and unchanged.
+
+## Return information
+
+The variant returns a `"spider"` object with the same six parts, so `print()`, `summary()`, `plot()` and `extract_models()` all work on it. It also has:
+
+- `model_weights`, a list lined up with `group`, where entry d has the sampling weight of each stored row (`NA` at dimension 1, where nothing is sampled);
+- `meta$variant`, which is `"rank_weighted"`; and
+- `meta$gamma`, the `gamma` that was used.
+
+## Tests
+
+`test-variant-rank-weighted.R` checks that:
+
+- a bad `gamma` and the usual bad inputs give errors;
+- the object has `model_weights` with one weight per row at every dimension, plus `meta$variant` and `meta$gamma`;
+- every baseline invariant still holds for `gamma` = 0, 1 and 5;
+- `spider()` still returns no variant parts;
+- with no sampling, the variant finds exactly the same models, scores and thresholds as `spider()`;
+- `gamma = 0` gives every candidate a weight of 1;
+- over 20 seeds, `gamma = 5` samples children of better-ranked parents than `gamma = 0`; and
+- the same seed gives identical results, and failed fits and ties are handled the same way as in the baseline.
+
+## Equal-budget comparison
+
+We compare the baseline with `gamma = 1` and `gamma = 3` on the simulation data, using the same three settings as before, with the same `q`, `m` and `p_max` for every method. Since the search is random whenever it samples, we run each method with 10 different seeds and average the results instead of comparing one run each.
+
+```{r variant-runs}
+variant_methods <- c("Baseline", "gamma = 1", "gamma = 3")
+variant_gamma <- c(NA, 1, 3)
+variant_seeds <- 1:10
+
+n_runs <- nrow(sim_settings) * length(variant_methods) * length(variant_seeds)
+variant_runs <- data.frame(setting = rep(NA_character_, n_runs),
+                           method = rep(NA_character_, n_runs),
+                           seed = rep(NA_integer_, n_runs),
+                           evaluated = rep(NA_integer_, n_runs),
+                           best_aic = rep(NA_real_, n_runs),
+                           rashomon_models = rep(NA_integer_, n_runs),
+                           jaccard_last = rep(NA_real_, n_runs))
+
+k <- 0L
+for(i in seq_len(nrow(sim_settings))){
+  for(g in seq_along(variant_methods)){
+    for(s in variant_seeds){
+      if(is.na(variant_gamma[g])){
+        fit <- spider(y_sim, X_sim, p_max = sim_settings$p_max[i],
+                      q = sim_settings$q[i], m = sim_settings$m[i], seed = s)
+      } else {
+        fit <- spider_rank_weighted(y_sim, X_sim, p_max = sim_settings$p_max[i],
+                                    q = sim_settings$q[i], m = sim_settings$m[i],
+                                    seed = s, gamma = variant_gamma[g])
+      }
+
+      models <- extract_models(fit)
+      best <- min(models$score, na.rm = TRUE)
+
+      # Mean Jaccard distance among the models kept at the deepest dimension
+      last_d <- fit$meta$completed_depth
+      kept_rows <- fit$group[[last_d]][fit$selected_group[[last_d]], , drop = FALSE]
+      kept_models <- vector("list", nrow(kept_rows))
+      for(r in seq_len(nrow(kept_rows))){
+        kept_models[[r]] <- kept_rows[r, ]
+      }
+
+      k <- k + 1L
+      variant_runs$setting[k] <- sim_settings$run[i]
+      variant_runs$method[k] <- variant_methods[g]
+      variant_runs$seed[k] <- s
+      variant_runs$evaluated[k] <- nrow(models)
+      variant_runs$best_aic[k] <- best
+      variant_runs$rashomon_models[k] <- sum(models$score - best <= 2, na.rm = TRUE)
+      variant_runs$jaccard_last[k] <- mean_jaccard(kept_models)
+    }
+  }
+}
+```
+
+For each setting, the best AIC found by any method on any seed is our reference. The table shows how often each method found it, along with the average over the 10 seeds of the models evaluated, the best AIC, the size of the Rashomon subset, and the mean Jaccard distance among the models kept at the deepest dimension.
+
+```{r variant-table}
+n_rows <- nrow(sim_settings) * length(variant_methods)
+variant_table <- data.frame(setting = rep(NA_character_, n_rows),
+                            method = rep(NA_character_, n_rows),
+                            evaluated = rep(NA_real_, n_rows),
+                            mean_best_aic = rep(NA_real_, n_rows),
+                            found_reference = rep(NA_real_, n_rows),
+                            rashomon_models = rep(NA_real_, n_rows),
+                            jaccard_last = rep(NA_real_, n_rows))
+
+k <- 0L
+for(i in seq_len(nrow(sim_settings))){
+  in_setting <- variant_runs$setting == sim_settings$run[i]
+  reference <- min(variant_runs$best_aic[in_setting])
+
+  for(g in seq_along(variant_methods)){
+    rows <- in_setting & variant_runs$method == variant_methods[g]
+
+    k <- k + 1L
+    variant_table$setting[k] <- sim_settings$run[i]
+    variant_table$method[k] <- variant_methods[g]
+    variant_table$evaluated[k] <- mean(variant_runs$evaluated[rows])
+    variant_table$mean_best_aic[k] <- mean(variant_runs$best_aic[rows])
+    variant_table$found_reference[k] <- mean(variant_runs$best_aic[rows] <= reference + 1e-8)
+    variant_table$rashomon_models[k] <- mean(variant_runs$rashomon_models[rows])
+    variant_table$jaccard_last[k] <- mean(variant_runs$jaccard_last[rows])
+  }
+}
+
+knitr::kable(
+  variant_table,
+  digits = 2,
+  caption = "Baseline vs rank-weighted SPIDER at the same q, m and p_max, averaged over 10 seeds"
+)
+```
+
+## Why a raw-AIC softmax collapses
+
+An obvious alternative would be to weight each candidate by a softmax of its AIC, \(w_i \propto \exp(-\text{AIC}_i)\). AIC values differ by large amounts, though, so almost all of the weight lands on one model. We can see this with the scored models at dimension 2 of the medium run.
+
+```{r softmax}
+medium_aic <- sim_fits$Medium$criteria[[2]]
+medium_aic <- medium_aic[is.finite(medium_aic)]
+
+softmax_weights <- exp(-(medium_aic - min(medium_aic)))
+rank_weights_1 <- 1 / rank(medium_aic, ties.method = "min")^1
+rank_weights_3 <- 1 / rank(medium_aic, ties.method = "min")^3
+
+weight_shares <- data.frame(weighting = c("Softmax of AIC", "Rank, gamma = 1", "Rank, gamma = 3"),
+                            share_on_best = c(max(softmax_weights) / sum(softmax_weights),
+                                              max(rank_weights_1) / sum(rank_weights_1),
+                                              max(rank_weights_3) / sum(rank_weights_3)))
+
+knitr::kable(weight_shares, digits = 3,
+             caption = "Share of the total sampling weight that goes to the single best model")
+```
+
+The best and second-best models are `r round(sort(medium_aic)[2] - min(medium_aic), 1)` AIC apart, so under the softmax the second-best model gets about \(e^{-`r round(sort(medium_aic)[2] - min(medium_aic), 1)`}\) times the weight of the best, and the best model ends up with `r round(100 * max(softmax_weights) / sum(softmax_weights), 1)`% of all the weight. Sampling would almost always pick the same model, which defeats the point of sampling. Ranks only depend on the order of the models, not on how far apart their AIC values are, so `gamma` controls how concentrated the weights are instead of the size of the AIC gaps.
+
+## Interpretation
+
+In the narrow setting, no dimension had more than `m` candidates, so the variant never sampled and gave exactly the same results as the baseline. In the medium setting every method found the same best model on every seed, so rank-weighting didn't change what was found. The candidates the cap left out there were never close to the best.
+
+The broad setting is where the variant helps. All three methods evaluated the same number of models, but the baseline only found the best model in `r round(100 * variant_table$found_reference[variant_table$setting == "Broad" & variant_table$method == "Baseline"])`% of seeds, while both rank-weighted versions found it in `r round(100 * min(variant_table$found_reference[variant_table$setting == "Broad" & variant_table$method != "Baseline"]))`% of them. This is the same kind of miss we found when we checked the broad run directly: with uniform sampling, the cap can skip the children of the best models, and rank-weighting makes those children much more likely to be scored.
+
+The cost is less variety. In the broad setting, the mean Jaccard distance among the models kept at the deepest dimension drops from `r round(variant_table$jaccard_last[variant_table$setting == "Broad" & variant_table$method == "Baseline"], 2)` for the baseline to `r round(mean(variant_table$jaccard_last[variant_table$setting == "Broad" & variant_table$method != "Baseline"]), 2)` on average for the rank-weighted versions, since more of the sampling goes to children of the same few parents. Their Rashomon subsets are also smaller, because each one is measured against the better model they found. So the variant is better at finding the best model for a fixed budget, while the baseline spreads its budget out more. These results come from one simulated dataset with settings we fixed in advance, so they show what the variant can do in this setting rather than a general rule.
 
 ------------------------------------------------------------------------
 
 # Evaluated, Retained, Rashomon, Tested and Stable Models
 
-<!-- TODO: definitions with College counts; say if stability wasn't assessed. -->
+For the College run:
+
+- **Evaluated** models are every row of `group`, the models SPIDER actually fit and scored: `r nrow(college_models)`.
+- **Retained** models are the ones kept at each dimension by the q-quantile rule: `r sum(college_models$selected)`.
+- **Rashomon** models are the evaluated models within 2 AIC of the best one, across all dimensions: `r nrow(college_rashomon)`.
+- **Tested** models are the Rashomon models we refit on the full training set and scored on the test set: `r nrow(college_rashomon)`.
+- **Stable** models would be ones that stay in the Rashomon subset when the search is repeated on resampled data. We didn't assess stability, so we can't say which models are stable.
 
 ------------------------------------------------------------------------
 
@@ -509,9 +781,7 @@ bad_x_cols
 
 **Cause.** The line inside the loop assigns to `basd_x_cols` instead of `bad_x_cols`. R doesn't warn about this, because assigning to a misspelled name just creates a new object, so `bad_x_cols` never grows.
 
-<!-- TODO: name the test once it's in test-inputs.R. -->
-
-**Test.** An `NA` in `X` should give an error that names the column. Running the same case here shows the error now fires:
+**Test.** The test "validate_spider_inputs rejects non-finite values" in `test-inputs.R` checks that an `NA` in `X` gives an error. Running the same case here shows the error now fires and names the column:
 
 ```{r bug-test}
 tryCatch(spider(y, X_bad, p_max = 2, q = 0.5), error = conditionMessage)
@@ -523,9 +793,20 @@ tryCatch(spider(y, X_bad, p_max = 2, q = 0.5), error = conditionMessage)
 
 # Testing and Checks
 
-<!-- TODO (Camden): list the final test files, test counts and check() result. -->
+The tests are in `tests/testthat/`, and `devtools::test()` runs 298 checks across 9 files with no failures, warnings or skips:
 
-The tests are in `tests/testthat/`.
+- `test-invariants.R` runs `expect_spider_invariants()` from `helper-invariants.R` on 9 kinds of runs (sampled, no cap, a different quantile type, a duplicated column, all ties, one failed fit, every fit failing at a dimension, stopping early, and unnamed columns). The helper checks invariants 1 to 7, and one more test shows it catches a broken object.
+- `test-reproducibility.R` checks that the same seed gives identical subsets and scores when sampling happens, that different seeds only change the dimensions that sample, and that different seeds give identical results when nothing samples.
+- `test-object.R` checks the class, the six required parts, storage types, every `meta` field (including `m` when it's `NULL`) and that `sampled` agrees with the `m` cap.
+- `test-edge-cases.R` covers the spec's edge cases: `p_max = 1`, one retained singleton, no eligible children, a single candidate row, `m` larger than the number of candidates, exact ties, failed fits, and unnamed or blank column names.
+- `test-fit.R` checks that errors from `lm()` or `eval_func` and non-finite scores become `NA`, and that a bad predictor position errors instead of fitting a stray variable.
+- `test-inputs.R` and `test-validate.R` check that every bad input gives an informative error and that good inputs pass.
+- `test-s3-methods.R` checks `print()`, `summary()`, `plot()` and `extract_models()`, including runs that stop early or have failed fits.
+- `test-variant-rank-weighted.R` checks the variant, including that `spider()` is unchanged and that the variant matches the baseline when nothing samples.
+
+To make sure the tests catch real bugs and don't just pass, we broke the code on purpose a few times. Keeping ties out of the retention step made 3 edge-case tests fail, removing the "all candidates failed" stop made the failure test fail, and removing the deduplication step made 9 of the 10 invariant tests fail.
+
+`devtools::check()` gives 0 errors, 0 warnings and 0 notes, so there's nothing to explain.
 
 ------------------------------------------------------------------------
 
@@ -577,10 +858,8 @@ How would selection leakage arise if SPIDER were run before constructing out-of-
 
 # Division of Labor
 
-<!-- TODO: add the rest of each person's work. -->
-
-- **Camden Awtrey:** repository and package setup, DESIGN.md, the main loop (`spider.R`, `fit.R`, `candidates.R` and `retain.R`), fixing and moving the input checks, the simulation study, and the general report sections.
-- **Sam Rademaker:** the first version of the input checks and a later change to them, the input, invariant and reproducibility tests, and the start of the College setup.
+- **Camden Awtrey:** repository and package setup, DESIGN.md, the main loop (`spider.R`, `fit.R`, `candidates.R` and `retain.R`), fixing and moving the input checks, the object, fit, edge-case and invariant tests, rebuilding the rank-weighted variant and its comparison, the README, the simulation study, the College analysis, and the general report sections.
+- **Sam Rademaker:** the first version of the input checks and a later change to them, the input, validation and first reproducibility tests, `print()`, `summary()`, `plot()` and `extract_models()` with their tests, the first version of the rank-weighted variant, and the first College setup.
 
 ------------------------------------------------------------------------
 
