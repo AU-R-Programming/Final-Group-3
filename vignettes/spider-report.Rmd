@@ -877,8 +877,11 @@ How would selection leakage arise if SPIDER were run before constructing out-of-
 
 **AI use:**
 
-<!-- TODO (Camden): add the share links. -->
+Chat(s): <https://claude.ai/share/557e84b8-1fd9-4292-9317-5951356a30ea>
 
+AI was used to talk through the DESIGN.md policy decisions, review our code, tests, DESIGN.md and the report against the spec, and draft AI_USAGE.md.
+
+We used AI as a reviewer and to explain options, not as a substitute for understanding the work. We made every design decision and wrote the package code and tests ourselves. Before applying any AI finding, we checked it by running the code, re-deriving the result, or comparing it with the spec. We rejected or corrected AI output when our checks disagreed with it, as in the examples. We are responsible for the correctness of everything in this repository and the report.
 ------------------------------------------------------------------------
 
 # Reproducibility
