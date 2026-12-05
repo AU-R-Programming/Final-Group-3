@@ -72,23 +72,66 @@ canonicalize <- function(children) {
 #' Apply the m cap
 #'
 #' Keeps every row if there's no cap or N_d <= m. Otherwise samples m rows
-#' without replacement and keeps them in lexicographic order.
+#' without replacement and keeps them in lexicographic order. With
+#' `weights`, rows are sampled with probability proportional to their
+#' weights (the rank-weighted variant). Without them, every row is equally
+#' likely.
 #'
 #' @param candidates Integer matrix from canonicalize().
 #' @param m `NULL` or a positive whole number.
+#' @param weights `NULL`, or a positive weight for each candidate row.
 #'
-#' @return A list with `rows`, the kept candidate matrix, and `sampled`,
-#'   `TRUE` if sampling happened.
+#' @return A list with `rows`, the kept candidate matrix, `sampled`, `TRUE`
+#'   if sampling happened, and `keep`, the kept row numbers of `candidates`.
 #'
 #' @noRd
-cap_candidates <- function(candidates, m) {
+cap_candidates <- function(candidates, m, weights = NULL) {
 
   if(is.null(m) || nrow(candidates) <= m){
-    return(list(rows = candidates, sampled = FALSE))
+    return(list(rows = candidates, sampled = FALSE,
+                keep = seq_len(nrow(candidates))))
   }
 
   # Sorting the sampled row numbers keeps the rows in lexicographic order
-  keep <- sort(sample.int(nrow(candidates), size = m))
+  if(is.null(weights)){
+    keep <- sort(sample.int(nrow(candidates), size = m))
+  } else {
+    keep <- sort(sample.int(nrow(candidates), size = m, prob = weights))
+  }
 
-  list(rows = candidates[keep, , drop = FALSE], sampled = TRUE)
+  list(rows = candidates[keep, , drop = FALSE], sampled = TRUE, keep = keep)
+}
+
+
+#' Rank-based sampling weights for candidate rows
+#'
+#' Candidates haven't been scored when they're sampled, so each one gets the
+#' rank of its best kept parent (rank 1 is the lowest score among the kept
+#' parents). Its weight is 1 / rank^gamma, so gamma = 0 gives every row the
+#' same weight and a larger gamma favors children of the best parents.
+#'
+#' @param candidates Integer matrix from canonicalize().
+#' @param parents Integer matrix of the kept models at d - 1.
+#' @param parent_scores Scores of the kept parents, in the same order.
+#' @param gamma Single non-negative number.
+#'
+#' @return A numeric weight for each candidate row.
+#'
+#' @noRd
+rank_weights <- function(candidates, parents, parent_scores, gamma) {
+
+  parent_keys <- apply(parents, 1, paste, collapse = "-")
+  parent_rank <- rank(parent_scores, ties.method = "min")
+
+  best_rank <- rep(NA_real_, nrow(candidates))
+  for(r in seq_len(nrow(candidates))){
+    for(k in seq_len(ncol(candidates))){
+      match_row <- match(paste(candidates[r, -k], collapse = "-"), parent_keys)
+      if(!is.na(match_row)){
+        best_rank[r] <- min(best_rank[r], parent_rank[match_row], na.rm = TRUE)
+      }
+    }
+  }
+
+  1 / best_rank^gamma
 }

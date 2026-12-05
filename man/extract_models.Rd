@@ -3,24 +3,39 @@
 \name{extract_models}
 \alias{extract_models}
 \alias{extract_models.spider}
-\title{Extract Selected Models from a SPIDER Search}
+\title{Extract Models from a SPIDER Search}
 \usage{
 extract_models(x, ...)
 
-\method{extract_models}{spider}(x, dimension = NULL, ...)
+\method{extract_models}{spider}(x, dimension = NULL, selected_only = FALSE, ...)
 }
 \arguments{
-\item{x}{An object to extract selected models from.}
+\item{x}{An object to extract models from.}
 
 \item{...}{Additional arguments passed to methods.}
 
 \item{dimension}{Optional integer vector of dimensions to extract. Defaults
-to all dimensions with selected models.}
+to every dimension that was reached.}
+
+\item{selected_only}{If \code{TRUE}, only the selected models are returned.
+Defaults to \code{FALSE}, which returns every evaluated model.}
 }
 \value{
-A data frame of selected models across completed dimensions.
+A data frame with columns \code{dimension}, \code{row_index}, \code{key},
+\code{predictors}, \code{predictor_names}, \code{score} and \code{selected}. \code{key} is the
+sorted predictor positions joined by \code{"-"}, so the same subset always has
+the same key.
 }
 \description{
-Extracts the retained predictor subsets and criterion scores across
-dimensions from a \code{"spider"} object.
+Returns a tidy table of the models in a \code{"spider"} object, one row per
+model, with its dimension, predictor set, criterion score, whether it was
+selected, and a canonical model key.
+}
+\examples{
+set.seed(1)
+X <- matrix(rnorm(100 * 6), 100, 6)
+y <- X[, 1] + X[, 2] + rnorm(100)
+fit <- spider(y, X, p_max = 2, q = 0.5)
+head(extract_models(fit))
+extract_models(fit, selected_only = TRUE)
 }

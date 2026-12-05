@@ -10,19 +10,38 @@ test_that("extract_models() returns selected subsets and respects dimension filt
   dat <- make_s3_test_data()
   fit <- spider(y = dat$y, X = dat$X, p_max = 3, q = 0.5, m = NULL, seed = 42)
 
-  models_all <- extract_models(fit)
-  expect_s3_class(models_all, "data.frame")
+  models_sel <- extract_models(fit, selected_only = TRUE)
+  expect_s3_class(models_sel, "data.frame")
   expect_named(
-    models_all,
-    c("dimension", "row_index", "predictors", "predictor_names", "score")
+    models_sel,
+    c("dimension", "row_index", "key", "predictors", "predictor_names", "score", "selected")
   )
-  expect_true(nrow(models_all) >= 1L)
-  expect_true(all(models_all$dimension %in% 1:3))
-  expect_true(all(is.finite(models_all$score)))
+  expect_true(nrow(models_sel) >= 1L)
+  expect_true(all(models_sel$dimension %in% 1:3))
+  expect_true(all(is.finite(models_sel$score)))
+  expect_true(all(models_sel$selected))
 
-  models_d1 <- extract_models(fit, dimension = 1L)
+  models_d1 <- extract_models(fit, dimension = 1L, selected_only = TRUE)
   expect_true(all(models_d1$dimension == 1L))
   expect_equal(nrow(models_d1), length(fit$selected_group[[1L]]))
+})
+
+test_that("extract_models() returns every evaluated model with selected status and a key", {
+  dat <- make_s3_test_data()
+  fit <- spider(y = dat$y, X = dat$X, p_max = 3, q = 0.5, m = NULL, seed = 42)
+  models <- extract_models(fit)
+
+  n_evaluated <- 0L
+  n_selected <- 0L
+  for (d in seq_len(fit$meta$completed_depth)) {
+    n_evaluated <- n_evaluated + nrow(fit$group[[d]])
+    n_selected <- n_selected + length(fit$selected_group[[d]])
+  }
+
+  expect_equal(nrow(models), n_evaluated)
+  expect_equal(sum(models$selected), n_selected)
+  expect_identical(anyDuplicated(models$key), 0L)
+  expect_identical(models$key[models$dimension == 1L], as.character(seq_len(ncol(dat$X))))
 })
 
 test_that("print.spider() outputs key metadata and returns object invisibly", {
@@ -114,11 +133,19 @@ test_that("S3 methods handle early stops, NULL dimensions, and failed fits safel
 
   expect_output(print(fit_fail), "<not reached>")
 
-  mods_fail <- extract_models(fit_fail)
+  mods_fail <- extract_models(fit_fail, selected_only = TRUE)
   expect_true(all(mods_fail$dimension == 1L))
+
+  # The failed d = 2 rows are listed with an NA score and never selected
+  mods_all <- extract_models(fit_fail)
+  failed_rows <- mods_all[mods_all$dimension == 2L, ]
+  expect_equal(nrow(failed_rows), nrow(fit_fail$group[[2L]]))
+  expect_true(all(is.na(failed_rows$score)))
+  expect_false(any(failed_rows$selected))
 
   pdf(NULL)
   on.exit(grDevices::dev.off(), add = TRUE)
+  expect_invisible(plot(fit_fail))
   expect_invisible(plot(fit_fail, type = "selected"))
   expect_invisible(plot(fit_fail, type = "scores"))
 })

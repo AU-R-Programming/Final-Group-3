@@ -1,12 +1,24 @@
-#' Extract Selected Models from a SPIDER Search
+#' Extract Models from a SPIDER Search
 #'
-#' Extracts the retained predictor subsets and criterion scores across
-#' dimensions from a `"spider"` object.
+#' Returns a tidy table of the models in a `"spider"` object, one row per
+#' model, with its dimension, predictor set, criterion score, whether it was
+#' selected, and a canonical model key.
 #'
-#' @param x An object to extract selected models from.
+#' @param x An object to extract models from.
 #' @param ... Additional arguments passed to methods.
 #'
-#' @return A data frame of selected models across completed dimensions.
+#' @return A data frame with columns `dimension`, `row_index`, `key`,
+#'   `predictors`, `predictor_names`, `score` and `selected`. `key` is the
+#'   sorted predictor positions joined by `"-"`, so the same subset always has
+#'   the same key.
+#'
+#' @examples
+#' set.seed(1)
+#' X <- matrix(rnorm(100 * 6), 100, 6)
+#' y <- X[, 1] + X[, 2] + rnorm(100)
+#' fit <- spider(y, X, p_max = 2, q = 0.5)
+#' head(extract_models(fit))
+#' extract_models(fit, selected_only = TRUE)
 #' @export
 extract_models <- function(x, ...) {
   UseMethod("extract_models")
@@ -14,9 +26,11 @@ extract_models <- function(x, ...) {
 
 #' @rdname extract_models
 #' @param dimension Optional integer vector of dimensions to extract. Defaults
-#'   to all dimensions with selected models.
+#'   to every dimension that was reached.
+#' @param selected_only If `TRUE`, only the selected models are returned.
+#'   Defaults to `FALSE`, which returns every evaluated model.
 #' @export
-extract_models.spider <- function(x, dimension = NULL, ...) {
+extract_models.spider <- function(x, dimension = NULL, selected_only = FALSE, ...) {
   if (!inherits(x, "spider")) {
     stop("'x' must inherit from class \"spider\".", call. = FALSE)
   }
@@ -38,19 +52,23 @@ extract_models.spider <- function(x, dimension = NULL, ...) {
     sel <- x$selected_group[[d]]
     crit <- x$criteria[[d]]
 
-    if (is.null(grp) || is.null(sel) || length(sel) == 0L) {
+    if (is.null(grp)) {
       next
     }
 
-    for (idx in sel) {
+    row_ids <- if (selected_only) sel else seq_len(nrow(grp))
+
+    for (idx in row_ids) {
       cols_idx <- as.integer(grp[idx, ])
       score_val <- if (!is.null(crit) && length(crit) >= idx) crit[idx] else NA_real_
       rows[[length(rows) + 1L]] <- data.frame(
         dimension = as.integer(d),
         row_index = as.integer(idx),
+        key = paste(sort(cols_idx), collapse = "-"),
         predictors = paste(cols_idx, collapse = ","),
         predictor_names = paste(pred_names[cols_idx], collapse = " + "),
         score = as.numeric(score_val),
+        selected = idx %in% sel,
         stringsAsFactors = FALSE
       )
     }
@@ -60,9 +78,11 @@ extract_models.spider <- function(x, dimension = NULL, ...) {
     return(data.frame(
       dimension = integer(0),
       row_index = integer(0),
+      key = character(0),
       predictors = character(0),
       predictor_names = character(0),
       score = numeric(0),
+      selected = logical(0),
       stringsAsFactors = FALSE
     ))
   }
@@ -212,19 +232,21 @@ print.summary.spider <- function(x, ...) {
 
 #' Plot a SPIDER Search Object
 #'
-#' Plots retained model counts and best criterion scores across evaluated
-#' dimensions of a `"spider"` object.
+#' Plots the criterion scores, selected model counts, or best criterion
+#' scores across the evaluated dimensions of a `"spider"` object.
 #'
 #' @param x An object of class `"spider"`.
-#' @param type Character string indicating what to plot: `"selected"` for
-#'   selected counts per dimension or `"scores"` for best criterion score per
-#'   dimension.
+#' @param type Character string indicating what to plot: `"criteria"` (the
+#'   default) for every model's score by dimension, with selected models
+#'   filled in and each dimension's threshold marked; `"selected"` for
+#'   selected counts per dimension; or `"scores"` for the best criterion
+#'   score per dimension.
 #' @param ... Additional arguments passed to [graphics::barplot()] or
 #'   [graphics::plot()].
 #'
 #' @return Invisibly returns `x`.
 #' @export
-plot.spider <- function(x, type = c("selected", "scores"), ...) {
+plot.spider <- function(x, type = c("criteria", "selected", "scores"), ...) {
   if (!inherits(x, "spider")) {
     stop("'x' must inherit from class \"spider\".", call. = FALSE)
   }
@@ -242,7 +264,39 @@ plot.spider <- function(x, type = c("selected", "scores"), ...) {
 
   labels_d <- paste0("d=", active$dimension)
 
-  if (identical(type, "selected")) {
+  if (identical(type, "criteria")) {
+    models <- extract_models(x)
+    models <- models[is.finite(models$score), , drop = FALSE]
+
+    graphics::plot(
+      x = jitter(models$dimension, amount = 0.15),
+      y = models$score,
+      pch = ifelse(models$selected, 19, 1),
+      col = ifelse(models$selected, "black", "grey60"),
+      xaxt = "n",
+      xlab = "Dimension",
+      ylab = s$criterion,
+      main = "Criterion by Model Dimension",
+      ...
+    )
+    graphics::axis(1, at = active$dimension, labels = labels_d)
+    n_thresholds <- length(x$thresholds)
+    graphics::segments(
+      x0 = seq_len(n_thresholds) - 0.3,
+      x1 = seq_len(n_thresholds) + 0.3,
+      y0 = x$thresholds,
+      y1 = x$thresholds,
+      lty = 2
+    )
+    graphics::legend(
+      "topright",
+      legend = c("Selected", "Not selected", "Threshold"),
+      pch = c(19, 1, NA),
+      lty = c(NA, NA, 2),
+      col = c("black", "grey60", "black"),
+      bty = "n"
+    )
+  } else if (identical(type, "selected")) {
     graphics::barplot(
       height = active$selected,
       names.arg = labels_d,

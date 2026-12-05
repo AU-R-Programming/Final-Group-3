@@ -68,6 +68,29 @@ spider <- function(
     criterion_label <- "custom eval_func"
   }
 
+  spider_search(y = y, X = X, p_max = p_max, q = q, m = m, family = family,
+                eval_func = eval_func, seed = seed, quantile_type = quantile_type,
+                criterion_label = criterion_label, gamma = NULL)
+}
+
+
+#' Run the SPIDER search
+#'
+#' The search shared by spider() and spider_rank_weighted(). With
+#' `gamma = NULL` it's the baseline algorithm. With a number, candidates are
+#' sampled with rank-based weights when N_d > m, and the object also gets
+#' `model_weights`.
+#'
+#' @inheritParams spider
+#' @param criterion_label Label for the criterion, saved in `meta`.
+#' @param gamma `NULL` for the baseline, or a single non-negative number.
+#'
+#' @return An object of class `"spider"`.
+#'
+#' @noRd
+spider_search <- function(y, X, p_max, q, m, family, eval_func, seed,
+                          quantile_type, criterion_label, gamma = NULL) {
+
   # Check every input before starting the search
   validate_spider_inputs(y = y, X = X, p_max = p_max, q = q, m = m,
                          family = family, eval_func = eval_func,
@@ -100,11 +123,13 @@ spider <- function(
   thresholds <- rep(NA_real_, p_max)
   n_failed <- rep(0L, p_max)
   sampled <- rep(FALSE, p_max)
+  model_weights <- vector("list", p_max)
 
 
   # Dimension 1: screening
 
   group[[1]] <- matrix(seq_len(p), ncol = 1)
+  model_weights[[1]] <- rep(NA_real_, p)
 
   scores <- rep(NA_real_, p)
   for(j in seq_len(p)){
@@ -139,7 +164,15 @@ spider <- function(
       break
     }
 
-    capped <- cap_candidates(candidates, m)
+    if(is.null(gamma)){
+      capped <- cap_candidates(candidates, m)
+    } else {
+      # Rank-weighted variant: weight each child by its best kept parent
+      parent_scores <- criteria[[d - 1]][selected_group[[d - 1]]]
+      weights <- rank_weights(candidates, parents, parent_scores, gamma)
+      capped <- cap_candidates(candidates, m, weights)
+      model_weights[[d]] <- weights[capped$keep]
+    }
     group[[d]] <- capped$rows
     sampled[d] <- capped$sampled
 
@@ -201,6 +234,14 @@ spider <- function(
     thresholds = thresholds[seq_len(completed_depth)],
     meta = meta
   )
+
+  # The variant adds its weights and settings, and the baseline is unchanged
+  if(!is.null(gamma)){
+    output$model_weights <- model_weights
+    output$meta$variant <- "rank_weighted"
+    output$meta$gamma <- gamma
+  }
+
   class(output) <- "spider"
 
   output

@@ -2,57 +2,79 @@
 % Please edit documentation in R/spider-rank-weighted.R
 \name{spider_rank_weighted}
 \alias{spider_rank_weighted}
-\title{Rank-Weighted SPIDER Subset Search}
+\title{Rank-weighted SPIDER model search}
 \usage{
 spider_rank_weighted(
-  X,
   y,
-  p_max = min(ncol(X), 5L),
-  q = 0.25,
+  X,
+  p_max,
+  q,
   m = NULL,
   family = "gaussian",
   eval_func = stats::AIC,
-  seed = 1L,
-  quantile_type = 1L,
-  rank_power = 1
+  seed = 123,
+  quantile_type = 1,
+  gamma = 1
 )
 }
 \arguments{
-\item{X}{Numeric predictor matrix with rows as observations and columns as
+\item{y}{A numeric response vector with one value for each row of \code{X}.}
+
+\item{X}{A numeric predictor matrix. Column positions identify the
 predictors.}
 
-\item{y}{Numeric response vector with length equal to \code{nrow(X)}.}
+\item{p_max}{Largest model dimension to search, a whole number from 1 to
+\code{ncol(X)}.}
 
-\item{p_max}{Positive integer giving the maximum subset size to explore.}
+\item{q}{Retention fraction in (0, 1], used through the q-quantile of the
+criterion.}
 
-\item{q}{Numeric value in \verb{(0, 1]} controlling the quantile threshold for
-keeping models at each dimension.}
+\item{m}{Maximum number of distinct models scored at each dimension
+d >= 2, or \code{NULL} for no cap.}
 
-\item{m}{\code{NULL} or a positive whole number capping candidate subsets evaluated
-per dimension after deduplication.}
+\item{family}{Model family. Only \code{"gaussian"} is supported.}
 
-\item{family}{Character string specifying the model family; currently only
-\code{"gaussian"} is supported.}
+\item{eval_func}{Function applied to each fitted model to give its score.
+Smaller is better.}
 
-\item{eval_func}{Function taking \verb{(fit, ...)} or \verb{(pred, actual)}—here
-called as \code{eval_func(fit)} on each fitted \code{lm} object and returning a
-single numeric score (lower is better, matching AIC).}
+\item{seed}{Single finite number used to set the seed for sampling.}
 
-\item{seed}{Single finite integer/numeric seed set once at the start of the
-search.}
+\item{quantile_type}{Whole number from 1 to 9 passed to
+\code{stats::quantile()}.}
 
-\item{quantile_type}{Integer from \code{1} to \code{9} passed to \code{\link[stats:quantile]{stats::quantile()}}.}
-
-\item{rank_power}{Positive numeric scalar controlling how strongly rank
-weights favor better-ranked models. Higher values place more weight on
-top-ranked models.}
+\item{gamma}{Single non-negative number. \code{gamma = 0} samples every
+candidate with equal probability, and a larger \code{gamma} favors children
+of the best-ranked parents more strongly.}
 }
 \value{
-An object of class \code{"spider"} containing \code{group}, \code{criteria},
-\code{selected_group}, \code{id_screening}, \code{thresholds}, and \code{meta}.
+An object of class \code{"spider"} with the same parts as \code{\link[=spider]{spider()}},
+plus:
+\itemize{
+\item \code{model_weights}: list lined up with \code{group}; entry d holds the
+sampling weight of each row of \code{group[[d]]} (\code{NA} at d = 1, where
+nothing is sampled);
+\item \code{meta$variant}: \code{"rank_weighted"};
+\item \code{meta$gamma}: the \code{gamma} used.
+}
 }
 \description{
-Runs a rank-weighted variant of the SPIDER subset search for Gaussian
-linear models, weighting candidate models by rank rather than raw criterion
-score alone during selection.
+A variant of \code{\link[=spider]{spider()}} that changes only how candidates are sampled when
+a dimension has more than \code{m} of them. Instead of sampling every candidate
+with equal probability, each candidate gets the rank of its best kept
+parent at the previous dimension (rank 1 is the parent with the lowest
+criterion score), and candidates are sampled with weights proportional to
+1 / rank^\code{gamma}. Screening, growth, deduplication, scoring and the
+q-quantile retention are the same as in \code{\link[=spider]{spider()}}, so with no sampling
+the two functions give the same models.
+}
+\examples{
+set.seed(1)
+X <- matrix(rnorm(100 * 8), 100, 8)
+y <- X[, 1] + X[, 2] + rnorm(100)
+fit <- spider_rank_weighted(y, X, p_max = 3, q = 0.5, m = 4, gamma = 2)
+fit$meta$sampled
+fit$model_weights[[2]]
+}
+\seealso{
+\code{\link[=spider]{spider()}}
 }

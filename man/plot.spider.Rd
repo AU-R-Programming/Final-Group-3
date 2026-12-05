@@ -4,14 +4,16 @@
 \alias{plot.spider}
 \title{Plot a SPIDER Search Object}
 \usage{
-\method{plot}{spider}(x, type = c("selected", "scores"), ...)
+\method{plot}{spider}(x, type = c("criteria", "selected", "scores"), ...)
 }
 \arguments{
 \item{x}{An object of class \code{"spider"}.}
 
-\item{type}{Character string indicating what to plot: \code{"selected"} for
-selected counts per dimension or \code{"scores"} for best criterion score per
-dimension.}
+\item{type}{Character string indicating what to plot: \code{"criteria"} (the
+default) for every model's score by dimension, with selected models
+filled in and each dimension's threshold marked; \code{"selected"} for
+selected counts per dimension; or \code{"scores"} for the best criterion
+score per dimension.}
 
 \item{...}{Additional arguments passed to \code{\link[graphics:barplot]{graphics::barplot()}} or
 \code{\link[graphics:plot]{graphics::plot()}}.}
@@ -20,6 +22,6 @@ dimension.}
 Invisibly returns \code{x}.
 }
 \description{
-Plots retained model counts and best criterion scores across evaluated
-dimensions of a \code{"spider"} object.
+Plots the criterion scores, selected model counts, or best criterion
+scores across the evaluated dimensions of a \code{"spider"} object.
 }
